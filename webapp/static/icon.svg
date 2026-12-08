@@ -1,0 +1,32 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Background circle -->
+  <circle cx="32" cy="32" r="30" fill="#3B82F6" stroke="#1E3A8A" stroke-width="2"/>
+
+  <!-- Railway track base -->
+  <rect x="22" y="38" width="20" height="3" rx="1.5" fill="#E0E7FF"/>
+  <rect x="22" y="44" width="20" height="3" rx="1.5" fill="#E0E7FF"/>
+
+  <!-- Railway sleepers -->
+  <rect x="20" y="36" width="2" height="12" fill="#C7D2FE"/>
+  <rect x="26" y="36" width="2" height="12" fill="#C7D2FE"/>
+  <rect x="32" y="36" width="2" height="12" fill="#C7D2FE"/>
+  <rect x="38" y="36" width="2" height="12" fill="#C7D2FE"/>
+  <rect x="44" y="36" width="2" height="12" fill="#C7D2FE"/>
+
+  <!-- Crew member icon (person with hard hat) -->
+  <circle cx="32" cy="20" r="6" fill="#FFFFFF"/>
+
+  <!-- Hard hat -->
+  <path d="M26 18 L32 14 L38 18 L38 22 L26 22 Z" fill="#FCD34D" stroke="#F59E0B" stroke-width="1"/>
+
+  <!-- Body -->
+  <path d="M32 26 L32 36" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Arms -->
+  <path d="M28 28 L32 30 L36 28" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Activity indicator (small pulse) -->
+  <circle cx="50" cy="14" r="4" fill="#10B981">
+    <animate attributeName="opacity" values="1;0.3;1" dur="2s" repeatCount="indefinite"/>
+  </circle>
+</svg>
