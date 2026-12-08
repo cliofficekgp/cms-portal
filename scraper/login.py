@@ -611,43 +611,46 @@ def sync_cli_matrix(session_obj):
 
             for row in tbody.find_all('tr'):
                 cols = row.find_all('td')
-                if len(cols) < 7:
+                if len(cols) < 10:
                     continue
 
                 try:
-                    # Column structure: S.No, CLI ID, CLI name, Designation, Crew Allotted, FP Data, FP Overdue count, ...
-                    # FP Overdue is typically in column 9 (0-indexed), containing counts/links
+                    # Column structure (0-indexed):
+                    # 0: S.No, 1: CLI ID, 2: CLI Name, 3: Alloted Desig, 4: Crew Alloted,
+                    # 5: FP With Alloted (Last 3M), 6: Total FP With Alloted (Last 3M),
+                    # 7: Full Beat FP With Alloted (Last 3M), 8: Total Full Beat FP With Alloted (Last 3M),
+                    # 9: FP OverDue, 10: Oldest FP OverDue Date, ...
                     cli_id = cols[1].get_text(strip=True)
                     desig = cols[3].get_text(strip=True)
 
-                    # Extract FP Overdue count (column 9, parse number before any '/' or non-digit chars)
+                    # Extract FP Overdue count from column 9
                     fp_overdue_text = cols[9].get_text(strip=True)
                     fp_overdue = 0
-                    if fp_overdue_text and fp_overdue_text != '—':
+                    if fp_overdue_text and fp_overdue_text != '—' and fp_overdue_text != '-':
                         # Extract first number from the text
                         import re
                         match = re.search(r'\d+', fp_overdue_text)
                         if match:
                             fp_overdue = int(match.group())
 
-                    # Track Total LP designations (LPG, LPM, LPP, MMAN)
+                    # Initialize CLI record if not exists
                     if cli_id not in cli_matrix_records:
                         cli_matrix_records[cli_id] = {'lp_count': 0, 'fp_overdue': 0}
 
+                    # Sum Total LP designations (LPG, LPM, LPP, MMAN)
                     if desig in ['LPG', 'LPM', 'LPP', 'MMAN']:
                         # Extract crew allotted count (column 4)
                         crew_count_text = cols[4].get_text(strip=True)
                         crew_count = 0
-                        if crew_count_text and crew_count_text != '—':
+                        if crew_count_text and crew_count_text != '—' and crew_count_text != '-':
                             import re
                             match = re.search(r'\d+', crew_count_text)
                             if match:
                                 crew_count = int(match.group())
                         cli_matrix_records[cli_id]['lp_count'] += crew_count
 
-                    # Update FP Overdue (take max or last encountered for this CLI)
-                    if fp_overdue > cli_matrix_records[cli_id]['fp_overdue']:
-                        cli_matrix_records[cli_id]['fp_overdue'] = fp_overdue
+                    # Sum FP Overdue across all designation rows for this CLI
+                    cli_matrix_records[cli_id]['fp_overdue'] += fp_overdue
 
                 except (IndexError, ValueError) as e:
                     print(f"CLI Matrix Sync: error parsing row: {e}")
