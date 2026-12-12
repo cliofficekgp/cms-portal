@@ -270,16 +270,45 @@ def handle_alert(driver):
 # Reporting Logic
 # -----------------------------------------------------------------------------
 
+def _is_session_expired_html(html_text):
+    """Detect whether a CMS response is a login/session-expired/captcha page."""
+    lower = (html_text or '').lower()
+    return (
+        "session expire page" in lower
+        or "loginform" in lower
+        or "jcaptcha" in lower
+    )
+
+
+def _html_snippet(html_text, limit=250):
+    """Extract page title + compact text snippet for diagnostic logs."""
+    try:
+        soup = BeautifulSoup(html_text or '', 'html.parser')
+        title = soup.title.get_text(strip=True) if soup.title else 'no-title'
+        body_text = ' '.join(soup.get_text(' ', strip=True).split())[:limit]
+        return f"title={title!r} text={body_text!r}"
+    except Exception:
+        return repr((html_text or '')[:limit])
+
+
 def parse_drilldown_html(html_content, category):
     soup = BeautifulSoup(html_content, 'html.parser')
     table = soup.find('table', id='SignOnXHoursRunningTableDrillDown')
-    if not table: return []
+    if not table:
+        print(f"[SignOn Sync] {category}: table 'SignOnXHoursRunningTableDrillDown' not found ({_html_snippet(html_content)})", flush=True)
+        return []
     tbody = table.find('tbody')
-    if not tbody: return []
+    if not tbody:
+        print(f"[SignOn Sync] {category}: table found but no <tbody>", flush=True)
+        return []
+    rows = tbody.find_all('tr')
     records = []
-    for row in tbody.find_all('tr'):
+    skipped_short = 0
+    for row in rows:
         cols = row.find_all('td')
-        if len(cols) < 12: continue
+        if len(cols) < 12:
+            skipped_short += 1
+            continue
         records.append({
             'crew_id': cols[1].text.strip(),
             'name': cols[2].text.strip(),
@@ -294,9 +323,13 @@ def parse_drilldown_html(html_content, category):
             'train_no': cols[11].text.strip(),
             'category': category
         })
+    print(f"[SignOn Sync] {category}: parsed {len(records)} records (total tr={len(rows)}, skipped_short={skipped_short})", flush=True)
     return records
 
 def sync_signon_reports(session_obj):
+    """Fetch Sign-On X Hours crew report and sync to backend.
+    Returns (success: bool, session_expired: bool, error_reason: str).
+    """
     send_state_to_admin('running', 'Initializing report session...')
     init_url = "https://cms.indianrail.gov.in/CMSREPORT/JSP/rpt/ReportHomePage.do"
     init_params = {
@@ -313,9 +346,13 @@ def sync_signon_reports(session_obj):
     }
     
     resp_init = session_obj.get(init_url, params=init_params, headers=headers, timeout=30)
-    resp_text_lower = resp_init.text.lower()
-    if "session expire page" in resp_text_lower or "loginform" in resp_text_lower or "jcaptcha" in resp_text_lower:
-        return False
+    if resp_init.status_code != 200:
+        msg = f"ReportHomePage HTTP {resp_init.status_code}"
+        print(f"[SignOn Sync] {msg}", flush=True)
+        return False, False, msg
+    if _is_session_expired_html(resp_init.text):
+        print(f"[SignOn Sync] Session expired at ReportHomePage ({_html_snippet(resp_init.text, 120)})", flush=True)
+        return False, True, "Session expired at ReportHomePage"
 
     main_url = "https://cms.indianrail.gov.in/CMSREPORT/JSP/rpt/running/SignOnXHrs.do?hmode=SignOnXHrs"
     xml_payload = """<?xml version="1.0" encoding="UTF-8"?><CMSPublishXML baseLanguage="string" transLanguage="string"><CMSREPORT action="REP" relationship="string" transLanguage="string"><zone>SER</zone><division>KGP</division><lobby>KGP</lobby><currentReportName><![CDATA[Current Sign On]]></currentReportName><desig1>false</desig1><desig2>false</desig2><desig3>LPG</desig3><desig4>false</desig4><desig5>false</desig5><desig6>false</desig6><desig7>false</desig7><desig8>false</desig8><desig9>false</desig9><desig10>false</desig10><desig11>false</desig11><desig12>false</desig12><abnormality1>COMMERCIAL</abnormality1><abnormality2>false</abnormality2><abnormality3>false</abnormality3><abnormality4>false</abnormality4><abnormality5>false</abnormality5><abnormality6>false</abnormality6><abnormality7>false</abnormality7><abnormality8>false</abnormality8><abnormality9>false</abnormality9><abnormality10>false</abnormality10><abnormality11>false</abnormality11><abnormality12>false</abnormality12><abnormality13>false</abnormality13><startingDate></startingDate><endDate></endDate><monthYearDateFormat></monthYearDateFormat><msgSrc>CS</msgSrc><traction>ALL</traction><cadre>E','M','B</cadre><fghtCochSht>FghtCoch</fghtCochSht><designation>PILOT</designation><active>Active</active><rlevel>LOBBY</rlevel><durationtype>FORTNIGHT</durationtype><combALP>COMB</combALP><slotData>not Slot Data</slotData><desigSelect>OFFICIATING</desigSelect><crewAvailableCheckList>CrewAvailableFIFO</crewAvailableCheckList><contValue>Continuous</contValue><mandatoryRequirementDueFilter>Reft</mandatoryRequirementDueFilter><signOnOFFVal>SignOnVal</signOnOFFVal><locoTraction>ALL</locoTraction><cont_NoncontValue>ContinuousHQ</cont_NoncontValue><contValueOption>SignOnOff</contValueOption><spare>spare</spare><crewHqSignOffSttn>asPerCrewHq</crewHqSignOffSttn><crewBAStatus>SIGNON</crewBAStatus><crewhq>HQ crew at HQ</crewhq><crewIDBaseID>CrewID</crewIDBaseID><crewDesgLevel>Goods</crewDesgLevel><currentMidnignt>CURRENT</currentMidnignt><abnormalityStatus>PN</abnormalityStatus><cadreFilter>notCadre</cadreFilter><year1></year1><crewBookingWrWorWise>CallBookLobbyWise</crewBookingWrWorWise><month1></month1><slotFilter>Previous</slotFilter><preodicCoursesVal>DONE</preodicCoursesVal><detailLevel>Detail</detailLevel><locoGroupVal>ELEC-CONV</locoGroupVal><time>4</time><dutyType>WR</dutyType><locoTypeWiseVal>Group</locoTypeWiseVal><reportGroupVal>Lobby</reportGroupVal><dfccRadio>ALL</dfccRadio><abnormalityNil>NOT_NIL</abnormalityNil><bmbsRadio>ALL</bmbsRadio><prRportType>realTime</prRportType><serviceTypeInput>ALL</serviceTypeInput><quizResultTypeVal>CategoryWise</quizResultTypeVal><fromSttn>null</fromSttn><toSttn>null</toSttn><slotValueCombo>Slot</slotValueCombo><locoNosearch></locoNosearch><monthCombo>Previous</monthCombo><monthComboValueText>Previous</monthComboValueText><indexValue>0</indexValue><slotValueText>Slot</slotValueText><route>- - -Route- - -</route><auCode>- - Select - -</auCode><weekDates>- - Select - -</weekDates><routename>- - Route- - -</routename><fromSttnNameRoute></fromSttnNameRoute><toSttnNameRoute></toSttnNameRoute><trainingValue>- - Select - -</trainingValue><trackCoverage>ALL</trackCoverage></CMSREPORT></CMSPublishXML>"""
@@ -324,7 +361,13 @@ def sync_signon_reports(session_obj):
     
     send_state_to_admin('running', 'Running main report...')
     resp_main = session_obj.post(main_url, data={'XML': xml_payload}, headers=headers, timeout=30)
-    if resp_main.status_code != 200: return False
+    if resp_main.status_code != 200:
+        msg = f"SignOnXHrs main report HTTP {resp_main.status_code}"
+        print(f"[SignOn Sync] {msg}", flush=True)
+        return False, False, msg
+    if _is_session_expired_html(resp_main.text):
+        print(f"[SignOn Sync] Session expired at SignOnXHrs main report ({_html_snippet(resp_main.text, 120)})", flush=True)
+        return False, True, "Session expired at SignOnXHrs"
 
     categories = ['LT_4_HOURS', 'GE_4_HOURS_AND_LT6_HOURS', 'GE6_HOURS_AND_LT9_HOURS', 'GE_9_HOURS']
     current_crew_map = {}
@@ -334,25 +377,39 @@ def sync_signon_reports(session_obj):
         send_state_to_admin('running', f'Fetching category {cat}...')
         drilldown_params = {'hmode': 'SignOnHrsDrillDown', 'divisionCode': 'KGP ', 'lobbyCode': '-', 'Desg': '[TOTAL]', 'signonHrs': cat, 'zoneCode': ''}
         resp_drill = session_obj.post(drilldown_url, params=drilldown_params, headers=headers, timeout=30)
-        if resp_drill.status_code == 200:
-            records = parse_drilldown_html(resp_drill.text, cat)
-            for rec in records: current_crew_map[rec['crew_id']] = rec
-        else:
-            return False
+        if resp_drill.status_code != 200:
+            msg = f"Drilldown {cat} HTTP {resp_drill.status_code}"
+            print(f"[SignOn Sync] {msg}", flush=True)
+            return False, False, msg
+        if _is_session_expired_html(resp_drill.text):
+            print(f"[SignOn Sync] Session expired at drilldown {cat} ({_html_snippet(resp_drill.text, 120)})", flush=True)
+            return False, True, f"Session expired at drilldown {cat}"
+        records = parse_drilldown_html(resp_drill.text, cat)
+        for rec in records:
+            if rec['crew_id']:
+                current_crew_map[rec['crew_id']] = rec
+
+    if not current_crew_map:
+        msg = "0 crew records parsed from CMS SignOnXHrs drilldowns"
+        print(f"[SignOn Sync] {msg}", flush=True)
+        return False, False, msg
 
     # POST to Flask API
     send_state_to_admin('running', 'Syncing data to backend DB...')
     try:
         resp = requests.post(f"{FLASK_API_URL}/sync", json=current_crew_map, headers={'X-API-Secret': API_SECRET}, timeout=30)
         if resp.status_code == 200:
-            print("Successfully synced with Flask API")
+            print(f"[SignOn Sync] Successfully synced {len(current_crew_map)} crews with Flask API: {resp.text[:200]}", flush=True)
             now = datetime.datetime.now(IST)
             with open(LAST_RUN_FILE, 'w') as lf: lf.write(now.strftime('%d-%m-%Y %H:%M'))
-            return True
+            return True, False, ""
+        msg = f"Backend /api/sync HTTP {resp.status_code}: {resp.text[:200]}"
+        print(f"[SignOn Sync] {msg}", flush=True)
+        return False, False, msg
     except Exception as e:
-        print(f"Sync API failed: {e}")
-        
-    return False
+        msg = f"Sync API failed: {e}"
+        print(f"[SignOn Sync] {msg}", flush=True)
+        return False, False, msg
 
 def sync_ta_reports(session_obj):
     send_state_to_admin('running', 'Fetching TA Crew Report...')
@@ -681,6 +738,60 @@ def sync_cli_matrix(session_obj):
 # Main Loop
 # -----------------------------------------------------------------------------
 
+def _run_sync_cycle(cookies, is_post_login=False):
+    """Run Sign-On, TA, CLI Movement, and CLI Matrix syncs with tunnel-aware retry.
+    Returns (outcome, detail) where outcome is one of:
+      'synced', 'partial_error', 'session_expired', 'all_failed', 'tunnel_error'.
+    """
+    signon_ok = False
+    signon_err = ""
+    ta_ok = False
+    cli_ok = False
+    cli_matrix_ok = False
+
+    for tunnel_attempt in range(2):
+        session, proxy_host, proxy_port = make_session_with_proxy(cookies)
+        if tunnel_attempt > 0:
+            suffix = " after login" if is_post_login else ""
+            send_state_to_admin('running', f'Tunnel switched to {ACTIVE_TUNNEL}, retrying sync{suffix}...')
+        try:
+            signon_ok, signon_expired, signon_err = sync_signon_reports(session)
+            if signon_expired and not is_post_login:
+                return 'session_expired', signon_err
+
+            ta_ok = sync_ta_reports(session)
+            if not ta_ok:
+                print("[main_loop] TA sync did not succeed this cycle (see sync_ta_reports logs above).", flush=True)
+
+            cli_ok = sync_cli_movements(session)
+            if not cli_ok:
+                print("[main_loop] CLI Movement sync did not succeed this cycle (see sync_cli_movements logs above).", flush=True)
+
+            cli_matrix_ok = sync_cli_matrix(session)
+            if not cli_matrix_ok:
+                print("[main_loop] CLI Matrix sync did not succeed this cycle (see sync_cli_matrix logs above).", flush=True)
+
+            break
+        except requests.exceptions.ConnectionError as ce:
+            print(f"[Proxy] ConnectionError on tunnel attempt {tunnel_attempt + 1}: {ce}", flush=True)
+            send_state_to_admin('running', f'Tunnel {ACTIVE_TUNNEL} lost connectivity, re-testing tunnels...')
+            if tunnel_attempt == 0:
+                time.sleep(3)
+                continue
+            send_state_to_admin('error', 'Error: Cannot connect to CMS Server on any tunnel. The SOCKS proxies might be offline or CMS is down.')
+            return 'tunnel_error', str(ce)
+
+    if signon_ok:
+        return 'synced', ""
+
+    any_secondary_ok = ta_ok or cli_ok or cli_matrix_ok
+    if not any_secondary_ok:
+        return ('all_failed' if is_post_login else 'session_expired'), signon_err
+
+    status_summary = f"TA={'OK' if ta_ok else 'FAIL'}, CLI={'OK' if cli_ok else 'FAIL'}, Matrix={'OK' if cli_matrix_ok else 'FAIL'}"
+    return 'partial_error', f"{signon_err} ({status_summary})"
+
+
 def main_loop():
     consecutive_captcha_failures = 0
     consecutive_auth_failures = 0
@@ -721,72 +832,31 @@ def main_loop():
         try:
             send_state_to_admin('starting', 'Checking saved cookies...')
             # 1. Try saved cookies — with tunnel-aware retry
-            cookie_valid = False
             saved_cookies = []
             if os.path.exists(COOKIES_FILE):
                 with open(COOKIES_FILE, 'r') as cf:
                     saved_cookies = json.load(cf)
 
             if saved_cookies:
-                # Try up to twice: once with the best tunnel, once with a re-selected tunnel
-                for tunnel_attempt in range(2):
-                    session, proxy_host, proxy_port = make_session_with_proxy(saved_cookies)
-                    if tunnel_attempt > 0:
-                        send_state_to_admin('running', f'Tunnel switched to {ACTIVE_TUNNEL}, retrying sync...')
-                    try:
-                        cookie_valid = sync_signon_reports(session)
-                        break  # success or session-expired — either way, stop retrying
-                    except requests.exceptions.ConnectionError as ce:
-                        print(f"[Proxy] ConnectionError on tunnel attempt {tunnel_attempt + 1}: {ce}")
-                        send_state_to_admin('running', f'Tunnel {ACTIVE_TUNNEL} lost connectivity, re-testing tunnels...')
-                        if tunnel_attempt == 0:
-                            # Force a re-test by clearing any cached port-open state
-                            time.sleep(3)
-                            continue
-                        else:
-                            # Both attempts failed
-                            send_state_to_admin('error', 'Error: Cannot connect to CMS Server on any tunnel. The SOCKS proxies might be offline or CMS is down.')
-                            if interruptible_sleep(60):
-                                sys.exit(0)
-                            continue
-            
-            proxy_host, proxy_port = ACTIVE_TUNNEL, None  # already set by make_session_with_proxy
-
-            # ---------------------------------------------------------------
-            # FIX: sync_ta_reports() used to be called ONLY after a fresh
-            # Selenium login (far below, in the login-flow branch). As long
-            # as saved cookies stayed valid, the code always took this early
-            # "cookie_valid" branch and looped back via `continue` WITHOUT
-            # ever calling sync_ta_reports(). Since valid-cookie reuse is the
-            # common case (that's the entire point of caching cookies), TA
-            # sync was effectively dead code in practice -- confirmed by prod
-            # logs showing /api/sync firing but /api/sync_ta never firing.
-            #
-            # Now TA sync runs on every cycle where the session is valid,
-            # not just immediately after a fresh login.
-            # ---------------------------------------------------------------
-            if cookie_valid:
-                ta_ok = sync_ta_reports(session)
-                if not ta_ok:
-                    print("[main_loop] TA sync did not succeed this cycle (see sync_ta_reports logs above).")
-
-            if cookie_valid:
-                cli_ok = sync_cli_movements(session)
-                if not cli_ok:
-                    print("[main_loop] CLI Movement sync did not succeed this cycle (see sync_cli_movements logs above).")
-
-            if cookie_valid:
-                cli_matrix_ok = sync_cli_matrix(session)
-                if not cli_matrix_ok:
-                    print("[main_loop] CLI Matrix sync did not succeed this cycle (see sync_cli_matrix logs above).")
-
-            if cookie_valid:
-                sleep_seconds = random_cycle_sleep_seconds(25, 35)
-                sleep_minutes = sleep_seconds / 60
-                send_state_to_admin('sleeping', f'Sync successful. Sleeping for {sleep_minutes:.1f} minutes...')
-                if interruptible_sleep(sleep_seconds):
-                    sys.exit(0)
-                continue
+                outcome, detail = _run_sync_cycle(saved_cookies, is_post_login=False)
+                if outcome == 'tunnel_error':
+                    if interruptible_sleep(60):
+                        sys.exit(0)
+                    continue
+                if outcome == 'synced':
+                    sleep_seconds = random_cycle_sleep_seconds(25, 35)
+                    sleep_minutes = sleep_seconds / 60
+                    send_state_to_admin('sleeping', f'Sync successful. Sleeping for {sleep_minutes:.1f} minutes...')
+                    if interruptible_sleep(sleep_seconds):
+                        sys.exit(0)
+                    continue
+                if outcome == 'partial_error':
+                    sleep_seconds = random_cycle_sleep_seconds(25, 35)
+                    sleep_minutes = sleep_seconds / 60
+                    send_state_to_admin('error', f'CMS Sign-On sync failed: {detail}. Retrying in {sleep_minutes:.1f} minutes...')
+                    if interruptible_sleep(sleep_seconds):
+                        sys.exit(0)
+                    continue
                 
             # 2. Login Flow (Headless)
             send_state_to_admin('running', 'Launching headless browser for login...')
@@ -1083,42 +1153,32 @@ def main_loop():
             except:
                 pass
 
-            # Save Cookies
+            # Save Cookies and close browser before HTTP syncs to free memory
             new_cookies = driver.get_cookies()
             with open(COOKIES_FILE, 'w') as cf:
                 json.dump(new_cookies, cf)
-            
-            # Sync — with tunnel-aware retry (same as cookie path)
-            signon_success = False
-            ta_success = False
-            for tunnel_attempt in range(2):
-                session, proxy_host, proxy_port = make_session_with_proxy(new_cookies)
-                if tunnel_attempt > 0:
-                    send_state_to_admin('running', f'Tunnel switched to {ACTIVE_TUNNEL}, retrying sync after login...')
-                try:
-                    signon_success = sync_signon_reports(session)
-                    ta_success = sync_ta_reports(session)
-                    cli_success = sync_cli_movements(session)
-                    break  # success — stop retrying
-                except requests.exceptions.ConnectionError as ce:
-                    print(f"[Proxy] Post-login ConnectionError on tunnel attempt {tunnel_attempt + 1}: {ce}")
-                    send_state_to_admin('running', f'Tunnel {ACTIVE_TUNNEL} lost connectivity after login, re-testing tunnels...')
-                    if tunnel_attempt == 0:
-                        time.sleep(3)
-                        continue
-                    else:
-                        send_state_to_admin('error', 'Error: Cannot connect to CMS Server on any tunnel. The SOCKS proxies might be offline or CMS is down.')
-                        break
+            driver.quit()
 
-            if signon_success or ta_success or cli_success:
+            outcome, detail = _run_sync_cycle(new_cookies, is_post_login=True)
+            if outcome == 'tunnel_error':
+                if interruptible_sleep(60):
+                    sys.exit(0)
+            elif outcome == 'synced':
                 sleep_seconds = random_cycle_sleep_seconds(25, 35)
                 sleep_minutes = sleep_seconds / 60
                 send_state_to_admin('sleeping', f'Sync successful. Sleeping for {sleep_minutes:.1f} minutes...')
-                driver.quit()
+                if interruptible_sleep(sleep_seconds):
+                    sys.exit(0)
+            elif outcome == 'partial_error':
+                sleep_seconds = random_cycle_sleep_seconds(25, 35)
+                sleep_minutes = sleep_seconds / 60
+                send_state_to_admin('error', f'CMS Sign-On sync failed after login: {detail}. Retrying in {sleep_minutes:.1f} minutes...')
                 if interruptible_sleep(sleep_seconds):
                     sys.exit(0)
             else:
-                driver.quit()
+                send_state_to_admin('error', f'All CMS sync reports failed after login ({detail}). Retrying in 60s...')
+                if interruptible_sleep(60):
+                    sys.exit(0)
 
         except Exception as e:
             traceback.print_exc()

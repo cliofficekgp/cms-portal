@@ -451,107 +451,109 @@ def api_sync():
     if not payload or not isinstance(payload, dict): return jsonify({'error': 'Invalid payload'}), 400
 
     conn = get_db()
-    inserted = updated = skipped = 0
-    synced_at = datetime.now(IST).strftime('%d-%m-%Y %H:%M:%S')
+    try:
+        inserted = updated = skipped = 0
+        synced_at = datetime.now(IST).strftime('%d-%m-%Y %H:%M:%S')
 
-    for i, (crew_id, rec) in enumerate(payload.items()):
-        existing = conn.execute('SELECT * FROM crew_records WHERE crew_id = ?', (crew_id,)).fetchone()
-        if existing:
-            existing = dict(existing)
-            sub = conn.execute('SELECT id FROM crew_submissions WHERE crew_id = ?', (crew_id,)).fetchone()
+        for i, (crew_id, rec) in enumerate(payload.items()):
+            existing = conn.execute('SELECT * FROM crew_records WHERE crew_id = ?', (crew_id,)).fetchone()
+            if existing:
+                existing = dict(existing)
+                sub = conn.execute('SELECT id FROM crew_submissions WHERE crew_id = ?', (crew_id,)).fetchone()
 
-            old_dt = parse_dt(existing.get('sign_on_time'))
-            new_dt = parse_dt(rec.get('sign_on_time'))
-            is_new_shift = False
-            if old_dt and new_dt:
-                if abs((old_dt - new_dt).total_seconds()) > 3600:
+                old_dt = parse_dt(existing.get('sign_on_time'))
+                new_dt = parse_dt(rec.get('sign_on_time'))
+                is_new_shift = False
+                if old_dt and new_dt:
+                    if abs((old_dt - new_dt).total_seconds()) > 3600:
+                        is_new_shift = True
+                elif str(existing.get('sign_on_time') or '').strip() != str(rec.get('sign_on_time') or '').strip():
                     is_new_shift = True
-            elif str(existing.get('sign_on_time') or '').strip() != str(rec.get('sign_on_time') or '').strip():
-                is_new_shift = True
 
-            if is_new_shift:
-                archive_to_duty_log(conn, crew_id)
-                conn.execute('DELETE FROM admin_edits WHERE crew_id = ?', (crew_id,))
-                conn.execute('DELETE FROM crew_submissions WHERE crew_id = ?', (crew_id,))
-                # Reset found_in_ns so old duty's NS check doesn't carry over to new duty
-                conn.execute("UPDATE crew_records SET found_in_ns = 'no' WHERE crew_id = ?", (crew_id,))
-                has_manual_sub = False
-            else:
-                has_manual_sub = bool(sub)
+                if is_new_shift:
+                    archive_to_duty_log(conn, crew_id)
+                    conn.execute('DELETE FROM admin_edits WHERE crew_id = ?', (crew_id,))
+                    conn.execute('DELETE FROM crew_submissions WHERE crew_id = ?', (crew_id,))
+                    # Reset found_in_ns so old duty's NS check doesn't carry over to new duty
+                    conn.execute("UPDATE crew_records SET found_in_ns = 'no' WHERE crew_id = ?", (crew_id,))
+                    has_manual_sub = False
+                else:
+                    has_manual_sub = bool(sub)
 
-            if has_manual_sub:
-                conn.execute('''
-                    UPDATE crew_records SET duty_hrs = ?, sign_off_time = ?, synced_at = ?, is_active = 1
-                    WHERE crew_id = ?
-                ''', (rec.get('duty_hrs', ''), rec.get('sign_off_time', '-'), synced_at, crew_id))
-                skipped += 1
-            else:
-                conn.execute('''
-                    UPDATE crew_records
-                    SET name=?, desig=?, from_sttn=?, sign_on_time=?,
-                        to_sttn=?, sign_off_time=?, duty_hrs=?,
-                        route=?, loco_no=?, train_no=?, category=?,
-                        manually_edited=0, synced_at=?, is_active=1
-                    WHERE crew_id = ?
-                ''', (
-                    rec.get('name',''), rec.get('desig',''), rec.get('from_sttn',''), rec.get('sign_on_time',''),
-                    rec.get('to_sttn',''), rec.get('sign_off_time','-'), rec.get('duty_hrs',''), rec.get('route',''),
-                    rec.get('loco_no',''), rec.get('train_no',''), rec.get('category',''), synced_at, crew_id
-                ))
-                updated += 1
-        else:
-            # Brand new crew detected. Wipe any ancient stale data just in case.
-            conn.execute('DELETE FROM admin_edits WHERE crew_id = ?', (crew_id,))
-            conn.execute('DELETE FROM crew_submissions WHERE crew_id = ?', (crew_id,))
-
-            conn.execute('''
-                INSERT INTO crew_records
-                    (crew_id, name, desig, from_sttn, sign_on_time, to_sttn,
-                     sign_off_time, duty_hrs, route, loco_no, train_no,
-                     category, manually_edited, synced_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                crew_id, rec.get('name',''), rec.get('desig',''), rec.get('from_sttn',''), rec.get('sign_on_time',''),
-                rec.get('to_sttn',''), rec.get('sign_off_time','-'), rec.get('duty_hrs',''), rec.get('route',''),
-                rec.get('loco_no',''), rec.get('train_no',''), rec.get('category',''), 0, synced_at
-            ))
-            inserted += 1
-
-        if i > 0 and i % 25 == 0:
-            conn.commit()
-
-    MISS_THRESHOLD = 2  # missed 2 consecutive syncs (~1hr, given 30-min scraper interval) = treat as signed off
-
-    payload_ids = set(payload.keys())
-    all_db = conn.execute('SELECT crew_id FROM crew_records').fetchall()
-    for i, row in enumerate(all_db):
-        cid = row['crew_id']
-        if cid not in payload_ids:
-            sub = conn.execute(
-                'SELECT id, ingest_miss_count FROM crew_submissions WHERE crew_id = ? ORDER BY submitted_at DESC LIMIT 1',
-                (cid,)
-            ).fetchone()
-            if sub:
-                new_miss_count = (sub['ingest_miss_count'] or 0) + 1
-                conn.execute('UPDATE crew_submissions SET ingest_miss_count = ? WHERE id = ?', (new_miss_count, sub['id']))
-                if new_miss_count >= MISS_THRESHOLD:
+                if has_manual_sub:
+                    conn.execute('''
+                        UPDATE crew_records SET duty_hrs = ?, sign_off_time = ?, synced_at = ?, is_active = 1
+                        WHERE crew_id = ?
+                    ''', (rec.get('duty_hrs', ''), rec.get('sign_off_time', '-'), synced_at, crew_id))
+                    skipped += 1
+                else:
                     conn.execute('''
                         UPDATE crew_records
-                        SET sign_off_time = ?, synced_at = ?, is_active = 0
-                        WHERE crew_id = ? AND (sign_off_time IS NULL OR sign_off_time = '' OR sign_off_time = '-')
-                    ''', (synced_at, synced_at, cid))
-                    archive_to_duty_log(conn, cid, has_submission=1)
+                        SET name=?, desig=?, from_sttn=?, sign_on_time=?,
+                            to_sttn=?, sign_off_time=?, duty_hrs=?,
+                            route=?, loco_no=?, train_no=?, category=?,
+                            manually_edited=0, synced_at=?, is_active=1
+                        WHERE crew_id = ?
+                    ''', (
+                        rec.get('name',''), rec.get('desig',''), rec.get('from_sttn',''), rec.get('sign_on_time',''),
+                        rec.get('to_sttn',''), rec.get('sign_off_time','-'), rec.get('duty_hrs',''), rec.get('route',''),
+                        rec.get('loco_no',''), rec.get('train_no',''), rec.get('category',''), synced_at, crew_id
+                    ))
+                    updated += 1
             else:
-                archive_to_duty_log(conn, cid, has_submission=0)
-                conn.execute('UPDATE crew_records SET is_active = 0 WHERE crew_id = ?', (cid,))
-        else:
-            conn.execute('UPDATE crew_submissions SET ingest_miss_count = 0 WHERE crew_id = ?', (cid,))
+                # Brand new crew detected. Wipe any ancient stale data just in case.
+                conn.execute('DELETE FROM admin_edits WHERE crew_id = ?', (crew_id,))
+                conn.execute('DELETE FROM crew_submissions WHERE crew_id = ?', (crew_id,))
 
-        if i > 0 and i % 25 == 0:
-            conn.commit()
+                conn.execute('''
+                    INSERT INTO crew_records
+                        (crew_id, name, desig, from_sttn, sign_on_time, to_sttn,
+                         sign_off_time, duty_hrs, route, loco_no, train_no,
+                         category, manually_edited, synced_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    crew_id, rec.get('name',''), rec.get('desig',''), rec.get('from_sttn',''), rec.get('sign_on_time',''),
+                    rec.get('to_sttn',''), rec.get('sign_off_time','-'), rec.get('duty_hrs',''), rec.get('route',''),
+                    rec.get('loco_no',''), rec.get('train_no',''), rec.get('category',''), 0, synced_at
+                ))
+                inserted += 1
 
-    conn.commit()
-    conn.close()
+            if i > 0 and i % 25 == 0:
+                conn.commit()
+
+        MISS_THRESHOLD = 2  # missed 2 consecutive syncs (~1hr, given 30-min scraper interval) = treat as signed off
+
+        payload_ids = set(payload.keys())
+        all_db = conn.execute('SELECT crew_id FROM crew_records').fetchall()
+        for i, row in enumerate(all_db):
+            cid = row['crew_id']
+            if cid not in payload_ids:
+                sub = conn.execute(
+                    'SELECT id, ingest_miss_count FROM crew_submissions WHERE crew_id = ? ORDER BY submitted_at DESC LIMIT 1',
+                    (cid,)
+                ).fetchone()
+                if sub:
+                    new_miss_count = (sub['ingest_miss_count'] or 0) + 1
+                    conn.execute('UPDATE crew_submissions SET ingest_miss_count = ? WHERE id = ?', (new_miss_count, sub['id']))
+                    if new_miss_count >= MISS_THRESHOLD:
+                        conn.execute('''
+                            UPDATE crew_records
+                            SET sign_off_time = ?, synced_at = ?, is_active = 0
+                            WHERE crew_id = ? AND (sign_off_time IS NULL OR sign_off_time = '' OR sign_off_time = '-')
+                        ''', (synced_at, synced_at, cid))
+                        archive_to_duty_log(conn, cid, has_submission=1)
+                else:
+                    archive_to_duty_log(conn, cid, has_submission=0)
+                    conn.execute('UPDATE crew_records SET is_active = 0 WHERE crew_id = ?', (cid,))
+            else:
+                conn.execute('UPDATE crew_submissions SET ingest_miss_count = 0 WHERE crew_id = ?', (cid,))
+
+            if i > 0 and i % 25 == 0:
+                conn.commit()
+
+        conn.commit()
+    finally:
+        conn.close()
     # Stamp last successful CMS sync time (shown on admin dashboard)
     scraper_state['last_run'] = datetime.now(IST).strftime('%d/%m/%y %H:%M:%S IST')
     return jsonify({'status': 'ok', 'inserted': inserted, 'updated': updated, 'protected': skipped})
