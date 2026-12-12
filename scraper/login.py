@@ -291,6 +291,38 @@ def _html_snippet(html_text, limit=250):
         return repr((html_text or '')[:limit])
 
 
+_DRILLDOWN_HEADER_MAP = {
+    'CREW ID': 'crew_id',
+    'NAME': 'name',
+    'DESIG': 'desig',
+    'FROM STTN': 'from_sttn',
+    'SIGN ON TIME': 'sign_on_time',
+    'TO STTN': 'to_sttn',
+    'SIGN OFF TIME': 'sign_off_time',
+    'DUTY HRS': 'duty_hrs',
+    'ROUTE': 'route',
+    'LOCO NO': 'loco_no',
+    'TRAIN NO': 'train_no',
+}
+
+
+def _extract_drilldown_header_indices(table):
+    """Map semantic field names to column indices from <thead>, or None if unavailable."""
+    thead = table.find('thead')
+    if not thead:
+        return None
+    header_row = thead.find('tr')
+    if not header_row:
+        return None
+    col_map = {}
+    for idx, th in enumerate(header_row.find_all(['th', 'td'])):
+        key = ' '.join(th.get_text(strip=True).upper().rstrip('.').split())
+        field = _DRILLDOWN_HEADER_MAP.get(key)
+        if field:
+            col_map[field] = idx
+    return col_map if 'crew_id' in col_map and len(col_map) >= 9 else None
+
+
 def parse_drilldown_html(html_content, category):
     soup = BeautifulSoup(html_content, 'html.parser')
     table = soup.find('table', id='SignOnXHoursRunningTableDrillDown')
@@ -301,28 +333,69 @@ def parse_drilldown_html(html_content, category):
     if not tbody:
         print(f"[SignOn Sync] {category}: table found but no <tbody>", flush=True)
         return []
+
+    header_indices = _extract_drilldown_header_indices(table)
     rows = tbody.find_all('tr')
     records = []
     skipped_short = 0
     for row in rows:
         cols = row.find_all('td')
-        if len(cols) < 12:
+        if header_indices:
+            if len(cols) <= max(header_indices.values()):
+                skipped_short += 1
+                continue
+            def _col(field, default=''):
+                idx = header_indices.get(field)
+                return cols[idx].text.strip() if idx is not None and idx < len(cols) else default
+            records.append({
+                'crew_id': _col('crew_id'),
+                'name': _col('name'),
+                'desig': _col('desig'),
+                'from_sttn': _col('from_sttn'),
+                'sign_on_time': _col('sign_on_time'),
+                'to_sttn': _col('to_sttn'),
+                'sign_off_time': _col('sign_off_time', '-'),
+                'duty_hrs': _col('duty_hrs'),
+                'route': _col('route'),
+                'loco_no': _col('loco_no'),
+                'train_no': _col('train_no'),
+                'category': category,
+            })
+        elif len(cols) >= 12:
+            # Legacy 12-column layout (with SIGN OFF TIME at index 7)
+            records.append({
+                'crew_id': cols[1].text.strip(),
+                'name': cols[2].text.strip(),
+                'desig': cols[3].text.strip(),
+                'from_sttn': cols[4].text.strip(),
+                'sign_on_time': cols[5].text.strip(),
+                'to_sttn': cols[6].text.strip(),
+                'sign_off_time': cols[7].text.strip(),
+                'duty_hrs': cols[8].text.strip(),
+                'route': cols[9].text.strip(),
+                'loco_no': cols[10].text.strip(),
+                'train_no': cols[11].text.strip(),
+                'category': category,
+            })
+        elif len(cols) == 11:
+            # 11-column layout (CMS commented out SIGN OFF TIME)
+            records.append({
+                'crew_id': cols[1].text.strip(),
+                'name': cols[2].text.strip(),
+                'desig': cols[3].text.strip(),
+                'from_sttn': cols[4].text.strip(),
+                'sign_on_time': cols[5].text.strip(),
+                'to_sttn': cols[6].text.strip(),
+                'sign_off_time': '-',
+                'duty_hrs': cols[7].text.strip(),
+                'route': cols[8].text.strip(),
+                'loco_no': cols[9].text.strip(),
+                'train_no': cols[10].text.strip(),
+                'category': category,
+            })
+        else:
             skipped_short += 1
             continue
-        records.append({
-            'crew_id': cols[1].text.strip(),
-            'name': cols[2].text.strip(),
-            'desig': cols[3].text.strip(),
-            'from_sttn': cols[4].text.strip(),
-            'sign_on_time': cols[5].text.strip(),
-            'to_sttn': cols[6].text.strip(),
-            'sign_off_time': cols[7].text.strip(),
-            'duty_hrs': cols[8].text.strip(),
-            'route': cols[9].text.strip(),
-            'loco_no': cols[10].text.strip(),
-            'train_no': cols[11].text.strip(),
-            'category': category
-        })
     print(f"[SignOn Sync] {category}: parsed {len(records)} records (total tr={len(rows)}, skipped_short={skipped_short})", flush=True)
     return records
 
