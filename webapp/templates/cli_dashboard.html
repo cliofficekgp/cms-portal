@@ -46,7 +46,7 @@
         .hq-chip-src.active{border-color:#fbbf24;background:rgba(251,191,36,.18);color:#fde68a;}
         .hq-chip-tpkr.active{border-color:#f87171;background:rgba(248,113,113,.18);color:#fecaca;}
         /* TABLE */
-        .table-wrap{overflow:auto;flex:1;}
+        .table-wrap{overflow:auto;flex:1;padding-bottom:40px;}
         table{width:100%;border-collapse:collapse;}
         thead{position:sticky;top:0;z-index:20;}
         thead tr{background:#1e293b;}
@@ -142,7 +142,7 @@
                     <th data-col="at">AT</th>
                     <th data-col="train_no">Train No</th>
                     <th data-col="loco_no">Loco No</th>
-                    <th data-col="rest_hrs">Rest Hrs</th>
+                    <th data-col="rest_hrs" class="sorted-desc">Rest Hrs</th>
                     <th data-col="on_duty_hrs">On Duty Hrs</th>
                     <th data-col="day_night">Day/Night</th>
                     <th data-col="authority">Authority</th>
@@ -154,7 +154,13 @@
             <tbody id="cliTableBody">
                 {% if cli_data %}
                     {% for cli in cli_data %}
-                    <tr class="row-{{ 'onduty' if cli.duty_status == 'ON DUTY' else 'available' }}" data-hq="{{ cli.hq_code }}">
+                    <tr class="row-{{ 'onduty' if cli.duty_status == 'ON DUTY' else 'available' }}"
+                        data-hq="{{ cli.hq_code }}"
+                        data-status="{{ cli.duty_status }}"
+                        data-rest="{{ cli.rest_hrs }}"
+                        data-duty="{{ cli.on_duty_hrs }}"
+                        data-lp="{{ cli.lp_count if cli.lp_count else '' }}"
+                        data-fp="{{ cli.fp_overdue if cli.fp_overdue else '' }}">
                         <td class="td-center">{{ cli.hq_code }}</td>
                         <td class="name-cell">{{ cli.name }}</td>
                         <td class="td-center" style="font-weight:600;color:#60a5fa;">{{ cli.lp_count if cli.lp_count else '—' }}</td>
@@ -234,67 +240,110 @@ function updateRefreshBadge() {
 setInterval(updateRefreshBadge, 1000);
 updateRefreshBadge();
 
-// HQ filter
+// HQ & Search filters (combined so neither overrides the other)
 const hqChips = document.querySelectorAll('.hq-chip');
-const tableRows = document.querySelectorAll('#cliTableBody tr:not(.empty-row)');
+const searchInput = document.getElementById('searchInput');
+let selectedHq = 'ALL';
+
+function applyFilters() {
+    const query = searchInput.value.trim().toLowerCase();
+    const rows = document.querySelectorAll('#cliTableBody tr:not(.empty-row)');
+    rows.forEach(row => {
+        const hqMatch = selectedHq === 'ALL' || row.dataset.hq === selectedHq;
+        const searchMatch = !query || row.textContent.toLowerCase().includes(query);
+        row.style.display = (hqMatch && searchMatch) ? '' : 'none';
+    });
+}
 
 hqChips.forEach(chip => {
     chip.addEventListener('click', () => {
         hqChips.forEach(c => c.classList.remove('active'));
         chip.classList.add('active');
-        const selectedHq = chip.dataset.hq;
-
-        tableRows.forEach(row => {
-            if (selectedHq === 'ALL' || row.dataset.hq === selectedHq) {
-                row.style.display = '';
-            } else {
-                row.style.display = 'none';
-            }
-        });
+        selectedHq = chip.dataset.hq;
+        applyFilters();
     });
 });
 
-// Search filter
-const searchInput = document.getElementById('searchInput');
-searchInput.addEventListener('input', (e) => {
-    const query = e.target.value.toLowerCase();
-    tableRows.forEach(row => {
-        const text = row.textContent.toLowerCase();
-        if (text.includes(query)) {
-            row.style.display = '';
-        } else {
-            row.style.display = 'none';
-        }
-    });
-});
+searchInput.addEventListener('input', applyFilters);
 
 // Table sorting
 const headers = document.querySelectorAll('th[data-col]');
-let sortState = {};
+const DESC_FIRST_COLS = new Set(['rest_hrs', 'lp_count', 'fp_overdue']);
+let sortState = { rest_hrs: 'desc' };
+
+function parseNumAttr(val) {
+    if (val === undefined || val === null || val === '') return null;
+    const num = Number(val);
+    return Number.isFinite(num) ? num : null;
+}
+
+function compareNullableNum(aNum, bNum, dir) {
+    const aMissing = aNum === null;
+    const bMissing = bNum === null;
+    if (aMissing && bMissing) return 0;
+    if (aMissing) return 1;  // Missing values always go after populated values
+    if (bMissing) return -1;
+    return dir === 'asc' ? aNum - bNum : bNum - aNum;
+}
 
 headers.forEach(header => {
     header.addEventListener('click', () => {
         const col = header.dataset.col;
-        const isAsc = sortState[col] === 'asc';
+        const prevDir = sortState[col];
+        const nextDir = prevDir
+            ? (prevDir === 'asc' ? 'desc' : 'asc')
+            : (DESC_FIRST_COLS.has(col) ? 'desc' : 'asc');
 
         headers.forEach(h => h.classList.remove('sorted-asc', 'sorted-desc'));
-        header.classList.add(isAsc ? 'sorted-desc' : 'sorted-asc');
-        sortState = { [col]: isAsc ? 'desc' : 'asc' };
+        header.classList.add(nextDir === 'asc' ? 'sorted-asc' : 'sorted-desc');
+        sortState = { [col]: nextDir };
 
         const tbody = document.getElementById('cliTableBody');
         const rows = Array.from(tbody.querySelectorAll('tr:not(.empty-row)'));
+        const colIndex = Array.from(headers).indexOf(header) + 1;
 
         rows.sort((a, b) => {
-            const aText = a.querySelector(`td:nth-child(${Array.from(headers).indexOf(header) + 1})`).textContent.trim();
-            const bText = b.querySelector(`td:nth-child(${Array.from(headers).indexOf(header) + 1})`).textContent.trim();
+            if (col === 'rest_hrs') {
+                // Keep all AVAILABLE (under-rest) CLIs above ON DUTY CLIs;
+                // sort ON DUTY CLIs by lowest duty hours first as secondary key.
+                const aAvail = a.dataset.status === 'AVAILABLE' ? 0 : 1;
+                const bAvail = b.dataset.status === 'AVAILABLE' ? 0 : 1;
+                if (aAvail !== bAvail) return aAvail - bAvail;
 
-            if (col === 'rest_hrs' || col === 'on_duty_hrs') {
-                const aVal = parseFloat(aText) || 0;
-                const bVal = parseFloat(bText) || 0;
-                return isAsc ? bVal - aVal : aVal - bVal;
+                if (aAvail === 0) {
+                    const cmp = compareNullableNum(parseNumAttr(a.dataset.rest), parseNumAttr(b.dataset.rest), nextDir);
+                    if (cmp !== 0) return cmp;
+                } else {
+                    const cmp = compareNullableNum(parseNumAttr(a.dataset.duty), parseNumAttr(b.dataset.duty), 'asc');
+                    if (cmp !== 0) return cmp;
+                }
+                return 0;
             }
 
-            return isAsc ? bText.localeCompare(aText) : aText.localeCompare(bText);
+            if (col === 'on_duty_hrs') {
+                // Keep ON DUTY CLIs grouped together when sorting duty hours;
+                // AVAILABLE (rest) CLIs sit below sorted by highest rest hours.
+                const aDutyGroup = a.dataset.status === 'ON DUTY' ? 0 : 1;
+                const bDutyGroup = b.dataset.status === 'ON DUTY' ? 0 : 1;
+                if (aDutyGroup !== bDutyGroup) return aDutyGroup - bDutyGroup;
+
+                if (aDutyGroup === 0) {
+                    return compareNullableNum(parseNumAttr(a.dataset.duty), parseNumAttr(b.dataset.duty), nextDir);
+                }
+                return compareNullableNum(parseNumAttr(a.dataset.rest), parseNumAttr(b.dataset.rest), 'desc');
+            }
+
+            if (col === 'lp_count') {
+                return compareNullableNum(parseNumAttr(a.dataset.lp), parseNumAttr(b.dataset.lp), nextDir);
+            }
+
+            if (col === 'fp_overdue') {
+                return compareNullableNum(parseNumAttr(a.dataset.fp), parseNumAttr(b.dataset.fp), nextDir);
+            }
+
+            const aText = a.querySelector(`td:nth-child(${colIndex})`).textContent.trim();
+            const bText = b.querySelector(`td:nth-child(${colIndex})`).textContent.trim();
+            return nextDir === 'asc' ? aText.localeCompare(bText) : bText.localeCompare(aText);
         });
 
         rows.forEach(row => tbody.appendChild(row));

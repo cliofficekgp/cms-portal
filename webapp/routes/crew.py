@@ -285,11 +285,29 @@ def public_crew_list():
                            rtis_locations=rtis_locations)
 
 
+def _cli_default_sort_key(cli):
+    """Sort AVAILABLE (under-rest) CLIs first by highest rest hours,
+    then ON DUTY CLIs by lowest on-duty hours (highest duty hours at bottom).
+    Rows with missing duration remain within their status group rather than
+    leaking into the other group.
+    """
+    name_key = (cli.get('name') or '').upper()
+    id_key = cli.get('cli_id') or ''
+    if cli.get('duty_status') == 'AVAILABLE':
+        rest_val = cli.get('_rest_hours_num')
+        if rest_val is not None:
+            return (0, 0, -rest_val, name_key, id_key)
+        return (0, 1, 0.0, name_key, id_key)
+    duty_val = cli.get('_on_duty_hours_num')
+    if duty_val is not None:
+        return (1, 0, duty_val, name_key, id_key)
+    return (1, 1, 0.0, name_key, id_key)
+
+
 @crew_bp.route('/cli')
 def public_cli_dashboard():
     """Public read-only CLI Movement Dashboard — no login required."""
-    from datetime import datetime
-    from webapp.extensions import IST, cli_matrix_data
+    from webapp.extensions import cli_matrix_data
 
     conn = get_db()
     rows = conn.execute('SELECT * FROM cli_movements').fetchall()
@@ -318,20 +336,9 @@ def public_cli_dashboard():
     last_updated = None
 
     for row in rows:
-        # Parse datetimes
-        departure_dt = None
-        arrival_dt = None
-        try:
-            if row['departure_datetime'] and row['departure_datetime'] != '-':
-                departure_dt = datetime.strptime(row['departure_datetime'], '%d-%m-%Y %H:%M')
-                departure_dt = departure_dt.replace(tzinfo=IST)
-        except: pass
-
-        try:
-            if row['arrival_datetime'] and row['arrival_datetime'] != '-':
-                arrival_dt = datetime.strptime(row['arrival_datetime'], '%d-%m-%Y %H:%M')
-                arrival_dt = arrival_dt.replace(tzinfo=IST)
-        except: pass
+        # Parse datetimes using shared parser (handles multiple formats cleanly)
+        departure_dt = parse_dt(row['departure_datetime'])
+        arrival_dt = parse_dt(row['arrival_datetime'])
 
         # Duty Status: ON DUTY if to_station contains "(NA)", else AVAILABLE
         to_station = row['to_station'] or ''
@@ -348,14 +355,18 @@ def public_cli_dashboard():
         # REST HRS / ON DUTY HRS
         rest_hrs = ''
         on_duty_hrs = ''
+        rest_hours_num = None
+        on_duty_hours_num = None
         if duty_status == 'AVAILABLE' and arrival_dt:
             delta = now - arrival_dt
             hours = delta.total_seconds() / 3600
             rest_hrs = f"{hours:.1f}"
+            rest_hours_num = hours
         elif duty_status == 'ON DUTY' and departure_dt:
             delta = now - departure_dt
             hours = delta.total_seconds() / 3600
             on_duty_hrs = f"{hours:.1f}"
+            on_duty_hours_num = hours
 
         # DAY/NIGHT classification
         day_night = 'DAY'
@@ -395,6 +406,8 @@ def public_cli_dashboard():
             'at': at_field,
             'rest_hrs': rest_hrs,
             'on_duty_hrs': on_duty_hrs,
+            '_rest_hours_num': rest_hours_num,
+            '_on_duty_hours_num': on_duty_hours_num,
             'day_night': day_night,
             'from_station': from_station,
             'to_station': to_station,
@@ -413,7 +426,10 @@ def public_cli_dashboard():
             if not last_updated or row['fetched_at'] > last_updated:
                 last_updated = row['fetched_at']
 
-    # Group by HQ
+    # Default sort: AVAILABLE (highest rest first) -> ON DUTY (lowest duty hours first)
+    cli_data.sort(key=_cli_default_sort_key)
+
+    # Group by HQ (preserving sorted order)
     hq_groups = {}
     for cli in cli_data:
         hq = cli['hq_code']
